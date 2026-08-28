@@ -1,63 +1,88 @@
-const express = require("express");
 const amqp = require("amqplib");
 
-const app = express();
-
-app.use(express.json());
-
 const RABBITMQ_URL = "amqp://localhost:5672";
-const QUEUE_NAME = "orders1";
 
-let channel;
+const EXCHANGE_NAME = "order_exchange";
 
-async function connectRabbitMQ() {
-    const connection = await amqp.connect(RABBITMQ_URL);
+const QUEUE_NAME = "email_queue";
 
-    channel = await connection.createChannel();
+async function start() {
 
-    await channel.assertQueue(QUEUE_NAME, {
-        durable: true,
-    });
+    const connection = await amqp.connect(
+        RABBITMQ_URL
+    );
 
-    console.log("Connected to RabbitMQ");
+    const channel = await connection.createChannel();
+
+    await channel.assertExchange(
+        EXCHANGE_NAME,
+        "direct",
+        {
+            durable: true,
+        }
+    );
+
+    await channel.assertQueue(
+        QUEUE_NAME,
+        {
+            durable: true,
+        }
+    );
+
+    await channel.bindQueue(
+        QUEUE_NAME,
+        EXCHANGE_NAME,
+        "order.created"
+    );
+
+    console.log(
+        "Email worker waiting..."
+    );
+
+    channel.consume(
+        QUEUE_NAME,
+        async (message) => {
+
+            if (!message) return;
+
+            try {
+
+                const order = JSON.parse(
+                    message.content.toString()
+                );
+
+                console.log(
+                    "Sending email for order:",
+                    order.id
+                );
+
+                await sendEmail(order);
+
+                channel.ack(message);
+
+            } catch (error) {
+
+                console.error(error);
+
+                channel.nack(
+                    message,
+                    false,
+                    true
+                );
+            }
+        }
+    );
 }
 
-app.post("/orders", async (req, res) => {
-    try {
-        const order = {
-            id: Date.now(),
-            product: req.body.product,
-            quantity: req.body.quantity,
-        };
+async function sendEmail(order) {
 
-        channel.sendToQueue(
-            QUEUE_NAME,
-            Buffer.from(JSON.stringify(order)),
-            {
-                persistent: true,
-            }
-        );
+    await new Promise(resolve =>
+        setTimeout(resolve, 1000)
+    );
 
-        console.log("Order sent:", order);
+    console.log(
+        `Email sent for order ${order.id}`
+    );
+}
 
-        res.status(201).json({
-            message: "Order created",
-            order,
-        });
-
-    } catch (error) {
-        console.error(error);
-
-        res.status(500).json({
-            message: "Something went wrong",
-        });
-    }
-});
-
-connectRabbitMQ()
-    .then(() => {
-        app.listen(3000, () => {
-            console.log("Server running on port 3000");
-        });
-    })
-    .catch(console.error);
+start().catch(console.error);
